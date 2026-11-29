@@ -45,6 +45,7 @@ type Config struct {
 
 	// Email (Resend). Kunci API hanya dibaca di backend dan tidak pernah dikirim ke frontend.
 	ResendAPIKey string // RESEND_API_KEY
+	BrevoAPIKey  string // BREVO_API_KEY (jika diisi, dipakai lebih dulu daripada Resend)
 	EmailFrom    string // EMAIL_FROM, mis. "CodeLingo <noreply@domainanda.com>"
 	// FrontendURL = alamat frontend untuk tautan di email (entri pertama FRONTEND_URL).
 	FrontendURL string
@@ -77,6 +78,7 @@ func Load() Config {
 		JWTSecret:  os.Getenv("JWT_SECRET"),
 
 		ResendAPIKey: os.Getenv("RESEND_API_KEY"),
+		BrevoAPIKey:  os.Getenv("BREVO_API_KEY"),
 		EmailFrom:    getEnv("EMAIL_FROM", "CodeLingo <onboarding@resend.dev>"),
 		FrontendURL:  FirstOrigin(os.Getenv("FRONTEND_URL"), "http://localhost:5173"),
 		EmailDevLog:  getEnv("EMAIL_DEV_LOG", "false") == "true",

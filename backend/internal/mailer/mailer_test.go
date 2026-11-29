@@ -62,3 +62,63 @@ func TestResendWithoutKeyIsNotConfigured(t *testing.T) {
 		t.Error("Disabled harus mengembalikan ErrNotConfigured")
 	}
 }
+
+func TestParseSender(t *testing.T) {
+	name, addr := parseSender("CodeLingo <noreply@x.com>")
+	if name != "CodeLingo" || addr != "noreply@x.com" {
+		t.Errorf("got %q, %q", name, addr)
+	}
+	name, addr = parseSender("  solo@x.com ")
+	if name != "" || addr != "solo@x.com" {
+		t.Errorf("alamat saja: got %q, %q", name, addr)
+	}
+}
+
+func TestBrevoSendsExpectedRequest(t *testing.T) {
+	var gotKey, gotPath string
+	var gotBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey, gotPath = r.Header.Get("api-key"), r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"messageId":"<1@x>"}`))
+	}))
+	defer srv.Close()
+
+	b := &Brevo{APIKey: "xkeysib-test", From: "CodeLingo <me@gmail.com>", BaseURL: srv.URL}
+	err := b.Send(context.Background(), Message{To: "u@x.com", Subject: "Halo", HTML: "<p>hi</p>", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v3/smtp/email" || gotKey != "xkeysib-test" {
+		t.Errorf("path=%q key=%q", gotPath, gotKey)
+	}
+	sender, _ := gotBody["sender"].(map[string]any)
+	if sender["email"] != "me@gmail.com" || sender["name"] != "CodeLingo" {
+		t.Errorf("sender = %v", gotBody["sender"])
+	}
+	to, _ := gotBody["to"].([]any)
+	if len(to) != 1 || to[0].(map[string]any)["email"] != "u@x.com" {
+		t.Errorf("to = %v", gotBody["to"])
+	}
+	if gotBody["subject"] != "Halo" || gotBody["htmlContent"] != "<p>hi</p>" {
+		t.Errorf("body = %v", gotBody)
+	}
+}
+
+func TestBrevoErrorsAndMissingKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message":"Key not found"}`))
+	}))
+	defer srv.Close()
+
+	b := &Brevo{APIKey: "salah", From: "a@b.c", BaseURL: srv.URL}
+	if err := b.Send(context.Background(), Message{To: "u@x.com"}); err == nil {
+		t.Fatal("harus error saat Brevo membalas 401")
+	}
+	if err := (&Brevo{}).Send(context.Background(), Message{To: "u@x.com"}); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("tanpa key: err = %v", err)
+	}
+}

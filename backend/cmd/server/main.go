@@ -192,17 +192,23 @@ func main() {
 	}
 }
 
-// newMailer memilih pengirim email: Resend bila RESEND_API_KEY diisi; log lokal bila
-// EMAIL_DEV_LOG=true; selain itu nonaktif (pendaftaran tetap jalan, email gagal terkirim).
+// newMailer memilih pengirim email: Brevo bila BREVO_API_KEY diisi, lalu Resend bila
+// RESEND_API_KEY diisi; log lokal bila EMAIL_DEV_LOG=true; selain itu nonaktif
+// (pendaftaran tetap jalan, email gagal terkirim).
 func newMailer(cfg config.Config) mailer.Sender {
 	switch {
+	case cfg.BrevoAPIKey != "":
+		if strings.Contains(cfg.EmailFrom, "resend.dev") {
+			log.Println("PERINGATAN: EMAIL_FROM masih alamat Resend; untuk Brevo isi dengan alamat Sender yang sudah diverifikasi di dashboard Brevo")
+		}
+		return &mailer.Brevo{APIKey: cfg.BrevoAPIKey, From: cfg.EmailFrom}
 	case cfg.ResendAPIKey != "":
 		return &mailer.Resend{APIKey: cfg.ResendAPIKey, From: cfg.EmailFrom}
 	case cfg.EmailDevLog:
 		log.Println("PERINGATAN: EMAIL_DEV_LOG=true, email hanya dicetak ke log (jangan dipakai di produksi)")
 		return mailer.LogSender{}
 	default:
-		log.Println("PERINGATAN: RESEND_API_KEY belum diisi; email verifikasi dan reset password TIDAK terkirim, pengguna baru tidak bisa login")
+		log.Println("PERINGATAN: BREVO_API_KEY/RESEND_API_KEY belum diisi; email verifikasi dan reset password TIDAK terkirim, pengguna baru tidak bisa login")
 		return mailer.Disabled{}
 	}
 }
