@@ -7,6 +7,7 @@ import "./question-form.css";
 
 const typeLabels: Record<string, string> = {
   multiple_choice: "Pilihan ganda",
+  dragfill: "Lengkapi kode (drag-and-drop)",
 };
 
 const MIN_OPTIONS = 2;

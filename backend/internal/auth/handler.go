@@ -64,6 +64,90 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// postJSON memeriksa method POST dan mengurai body JSON. false = respons error sudah ditulis.
+func postJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method tidak diizinkan"})
+		return false
+	}
+	if err := decodeJSON(w, r, target); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "format JSON tidak valid"})
+		return false
+	}
+	return true
+}
+
+type emailInput struct {
+	Email string `json:"email"`
+}
+
+type tokenInput struct {
+	Token string `json:"token"`
+}
+
+type resetInput struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+}
+
+// VerifyEmail: POST /api/v1/auth/verify-email {token}
+func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	var in tokenInput
+	if !postJSON(w, r, &in) {
+		return
+	}
+	if err := h.Service.VerifyEmail(in.Token); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Email berhasil diverifikasi. Silakan masuk."})
+}
+
+// ResendVerification: POST /api/v1/auth/resend-verification {email}
+// Respons selalu sama agar tidak membocorkan apakah email terdaftar.
+func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	var in emailInput
+	if !postJSON(w, r, &in) {
+		return
+	}
+	if err := h.Service.ResendVerification(in.Email); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": "Jika email itu terdaftar dan belum diverifikasi, kami telah mengirim ulang email verifikasi.",
+	})
+}
+
+// ForgotPassword: POST /api/v1/auth/forgot-password {email}
+func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var in emailInput
+	if !postJSON(w, r, &in) {
+		return
+	}
+	if err := h.Service.ForgotPassword(in.Email); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"message": "Jika email itu terdaftar dan terverifikasi, kami telah mengirim tautan untuk mengatur ulang password.",
+	})
+}
+
+// ResetPassword: POST /api/v1/auth/reset-password {token, password}
+func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	var in resetInput
+	if !postJSON(w, r, &in) {
+		return
+	}
+	if err := h.Service.ResetPassword(in.Token, in.Password); err != nil {
+		writeAuthError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Password berhasil diubah. Silakan masuk dengan password baru."})
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	defer r.Body.Close()
@@ -92,6 +176,20 @@ func writeAuthError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrInvalidCreds):
 		writeJSON(w, http.StatusUnauthorized, map[string]string{
 			"error": "email/username atau password salah",
+		})
+	case errors.Is(err, ErrEmailNotVerified):
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "email belum diverifikasi. Cek kotak masuk kamu atau kirim ulang email verifikasi.",
+			"code":  "email_not_verified",
+		})
+	case errors.Is(err, ErrInvalidToken):
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "tautan tidak valid atau sudah kedaluwarsa",
+			"code":  "invalid_token",
+		})
+	case errors.Is(err, ErrWeakPassword):
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "password harus 8 sampai 72 karakter",
 		})
 	case errors.Is(err, ErrAccountExists):
 		writeJSON(w, http.StatusConflict, map[string]string{

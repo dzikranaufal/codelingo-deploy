@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"log"
 
 	"codelingo/backend/internal/config"
 	"codelingo/backend/internal/models"
@@ -35,8 +36,32 @@ func Connect(cfg config.Config) (*gorm.DB, error) {
 // Migrate membuat/menyesuaikan tabel dari struct model.
 // AutoMigrate hanya menambah tabel, kolom, index, dan constraint;
 // tidak menghapus kolom atau data yang sudah ada.
+//
+// Khusus users.email_verified_at: saat kolom ini baru dibuat pada tabel users yang sudah
+// berisi akun, semua akun lama ditandai terverifikasi (pada created_at) agar tidak
+// terkunci oleh fitur verifikasi email. Penambahan kolom dan penandaan dilakukan dalam
+// satu transaksi, jadi tidak mungkin kolom ada tetapi akun lama belum ditandai, dan
+// akun baru yang belum terverifikasi tidak pernah ikut ditandai pada migrasi berikutnya.
 func Migrate(db *gorm.DB) error {
-	return db.AutoMigrate(models.All()...)
+	m := db.Migrator()
+	backfillVerified := m.HasTable("users") && !m.HasColumn("users", "email_verified_at")
+
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(models.All()...); err != nil {
+			return err
+		}
+		if !backfillVerified {
+			return nil
+		}
+		res := tx.Model(&models.User{}).
+			Where("email_verified_at IS NULL").
+			UpdateColumn("email_verified_at", gorm.Expr("COALESCE(created_at, NOW())"))
+		if res.Error != nil {
+			return res.Error
+		}
+		log.Printf("migrasi: %d akun lama ditandai email terverifikasi", res.RowsAffected)
+		return nil
+	})
 }
 
 // EnableRLS mengaktifkan Row Level Security pada semua tabel model, tanpa policy.

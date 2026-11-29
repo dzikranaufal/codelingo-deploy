@@ -17,6 +17,7 @@ import (
 	"codelingo/backend/internal/database"
 	"codelingo/backend/internal/follow"
 	"codelingo/backend/internal/leaderboard"
+	"codelingo/backend/internal/mailer"
 	"codelingo/backend/internal/media"
 	"codelingo/backend/internal/middleware"
 	"codelingo/backend/internal/missions"
@@ -61,15 +62,17 @@ func main() {
 
 	// Tabel fitur baru: server tetap jalan bila belum dimigrasi, tetapi fiturnya
 	// akan gagal sampai `go run ./cmd/migrate` dijalankan.
-	for _, table := range []string{"user_media", "follows"} {
+	for _, table := range []string{"user_media", "follows", "email_tokens"} {
 		if !db.Migrator().HasTable(table) {
 			log.Printf("PERINGATAN: tabel %s belum ada; jalankan `go run ./cmd/migrate`", table)
 		}
 	}
 
 	service := &auth.Service{
-		DB:        db,
-		JWTSecret: []byte(cfg.JWTSecret),
+		DB:          db,
+		JWTSecret:   []byte(cfg.JWTSecret),
+		Mailer:      newMailer(cfg),
+		FrontendURL: cfg.FrontendURL,
 	}
 
 	handler := &auth.Handler{Service: service}
@@ -77,6 +80,10 @@ func main() {
 
 	mux.HandleFunc("/api/v1/auth/register", handler.Register)
 	mux.HandleFunc("/api/v1/auth/login", handler.Login)
+	mux.HandleFunc("/api/v1/auth/verify-email", handler.VerifyEmail)
+	mux.HandleFunc("/api/v1/auth/resend-verification", handler.ResendVerification)
+	mux.HandleFunc("/api/v1/auth/forgot-password", handler.ForgotPassword)
+	mux.HandleFunc("/api/v1/auth/reset-password", handler.ResetPassword)
 
 	authenticate := middleware.Authenticate(db, []byte(cfg.JWTSecret))
 	requireAdmin := middleware.RequireRole(models.RoleAdmin)
@@ -185,12 +192,27 @@ func main() {
 	}
 }
 
+// newMailer memilih pengirim email: Resend bila RESEND_API_KEY diisi; log lokal bila
+// EMAIL_DEV_LOG=true; selain itu nonaktif (pendaftaran tetap jalan, email gagal terkirim).
+func newMailer(cfg config.Config) mailer.Sender {
+	switch {
+	case cfg.ResendAPIKey != "":
+		return &mailer.Resend{APIKey: cfg.ResendAPIKey, From: cfg.EmailFrom}
+	case cfg.EmailDevLog:
+		log.Println("PERINGATAN: EMAIL_DEV_LOG=true, email hanya dicetak ke log (jangan dipakai di produksi)")
+		return mailer.LogSender{}
+	default:
+		log.Println("PERINGATAN: RESEND_API_KEY belum diisi; email verifikasi dan reset password TIDAK terkirim, pengguna baru tidak bisa login")
+		return mailer.Disabled{}
+	}
+}
+
 func verifyAuthSchema(db *gorm.DB) error {
 	if !db.Migrator().HasTable("users") {
 		return errors.New("tabel users belum ada; jalankan migrasi")
 	}
 
-	for _, column := range []string{"username", "age", "email", "password"} {
+	for _, column := range []string{"username", "age", "email", "password", "email_verified_at"} {
 		if !db.Migrator().HasColumn("users", column) {
 			return errors.New("kolom " + column + " belum ada; jalankan migrasi")
 		}

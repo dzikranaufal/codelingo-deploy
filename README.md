@@ -249,3 +249,54 @@ branch `main`.
 lokal di Windows menggunakan PowerShell. Periksa konfigurasi aktual
 repository, khususnya file environment, port, dan migration, jika ada
 perubahan pada project.
+
+## Fitur profil, toko, dan sosial (migrasi wajib)
+
+Dua tabel baru ditambahkan: `user_media` (foto profil dan banner) dan `follows`.
+Setelah `git pull`, jalankan sekali (aman diulang, tidak menghapus data):
+
+``` powershell
+cd backend
+go run ./cmd/migrate
+```
+
+Endpoint baru (semua butuh login kecuali media):
+
+| Method | Path | Fungsi |
+|---|---|---|
+| POST / DELETE | `/api/v1/profile/avatar`, `/api/v1/profile/banner` | unggah (multipart, field `file`) atau hapus gambar. Foto maks. 2 MB, banner maks. 4 MB; JPEG/PNG/GIF/WebP |
+| GET | `/api/v1/media/users/{username}/{avatar\|banner}` | menyajikan gambar (publik) |
+| GET | `/api/v1/users/{username}` | profil publik + jumlah followers/following |
+| POST / DELETE | `/api/v1/users/{username}/follow` | ikuti / berhenti mengikuti |
+| GET | `/api/v1/users/{username}/followers`, `/following` | daftar |
+| GET | `/api/v1/learning-path` | kini mengirim `paths`: semua path bahasa, urut `order_index` |
+
+## Soal berkode, drag-and-drop, dan verifikasi email
+
+**Urutan deploy (penting):** jalankan `go run ./cmd/migrate` SEBELUM server versi baru
+berjalan. Migrasi menambah kolom `users.email_verified_at` dan tabel `email_tokens`, lalu
+menandai semua akun lama sebagai terverifikasi (sekali saja, saat kolom pertama dibuat)
+sehingga pengguna lama tetap bisa login. Server menolak start jika kolom itu belum ada.
+
+Soal contoh drag-and-drop (hanya menambah, aman diulang, tidak menghapus apa pun):
+
+``` powershell
+cd backend
+go run ./cmd/seed_dragfill
+```
+
+Format soal `dragfill` (admin API `POST /lessons/{id}/questions` dengan `"type": "dragfill"`):
+`text` = kalimat soal, baris kosong, lalu kode dengan penanda `{{}}` untuk tiap slot.
+`options` = potongan kode; yang `is_correct: true` diisikan ke slot 1, 2, 3 ... sesuai urutannya,
+sisanya pengecoh.
+
+Variabel lingkungan email: `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`, `EMAIL_DEV_LOG`
+(lihat `backend/.env.example`).
+
+| Method | Path | Fungsi |
+|---|---|---|
+| POST | `/api/v1/auth/register` | membuat akun + kirim email verifikasi (tidak langsung login) |
+| POST | `/api/v1/auth/verify-email` | `{token}` verifikasi, token sekali pakai, berlaku 24 jam |
+| POST | `/api/v1/auth/resend-verification` | `{email}` kirim ulang (jeda 60 detik) |
+| POST | `/api/v1/auth/forgot-password` | `{email}` kirim tautan reset (hanya email terdaftar dan terverifikasi) |
+| POST | `/api/v1/auth/reset-password` | `{token, password}` token sekali pakai, berlaku 1 jam |

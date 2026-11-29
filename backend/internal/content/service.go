@@ -1,10 +1,12 @@
 package content
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"codelingo/backend/internal/models"
@@ -80,6 +82,12 @@ type Step struct {
 	ID      string   `json:"id"`
 	Prompt  string   `json:"prompt"`
 	Options []string `json:"options"`
+	// Code = blok kode terpisah dari kalimat soal (soal pilihan ganda berkode).
+	Code string `json:"code,omitempty"`
+	// Template + Bank dipakai tipe "dragfill": kode dengan penanda {{}} per slot
+	// dan daftar potongan (sudah diacak) yang bisa ditarik ke slot.
+	Template string   `json:"template,omitempty"`
+	Bank     []string `json:"bank,omitempty"`
 }
 
 type LessonResponse struct {
@@ -90,9 +98,11 @@ type LessonResponse struct {
 	Steps    []Step `json:"steps"`
 }
 
+// Answer berisi angka (indeks opsi) untuk pilihan ganda, atau array teks
+// (potongan per slot) untuk dragfill. Isinya diurai sesuai tipe soal.
 type AnswerInput struct {
-	StepID string `json:"step_id"`
-	Answer *int   `json:"answer"`
+	StepID string          `json:"step_id"`
+	Answer json.RawMessage `json:"answer"`
 }
 
 type AnswerResponse struct {
@@ -100,6 +110,8 @@ type AnswerResponse struct {
 	CorrectAnswer string `json:"correct_answer"`
 	Explanation   string `json:"explanation"`
 	Hearts        int    `json:"hearts"`
+	// SlotResults (dragfill saja): benar/salahnya tiap slot, untuk umpan balik visual.
+	SlotResults []bool `json:"slot_results,omitempty"`
 }
 
 type CompleteResponse struct {
@@ -433,14 +445,27 @@ func (s *Service) Lesson(userID, lessonID uint) (*LessonResponse, error) {
 			byQuestion[o.QuestionID] = append(byQuestion[o.QuestionID], o.OptionText)
 		}
 
+		optionRows := make(map[uint][]models.AnswerOption, len(questions))
+		for _, o := range options {
+			optionRows[o.QuestionID] = append(optionRows[o.QuestionID], o)
+		}
+
 		steps := make([]Step, 0, len(questions))
 		totalXP := 0
 		for _, q := range questions {
 			totalXP += q.XPReward
+			id := strconv.FormatUint(uint64(q.ID), 10)
+			prompt, code := SplitCode(q.QuestionText)
+
+			if q.QuestionType == models.QuestionTypeDragFill && CountSlots(code) > 0 {
+				steps = append(steps, Step{
+					Type: "dragfill", ID: id, Prompt: prompt,
+					Template: code, Bank: shuffledTexts(optionRows[q.ID]),
+				})
+				continue
+			}
 			steps = append(steps, Step{
-				Type:    "choice",
-				ID:      strconv.FormatUint(uint64(q.ID), 10),
-				Prompt:  q.QuestionText,
+				Type: "choice", ID: id, Prompt: prompt, Code: code,
 				Options: byQuestion[q.ID],
 			})
 		}
@@ -470,7 +495,7 @@ func (s *Service) Answer(userID, lessonID uint, in AnswerInput) (*AnswerResponse
 	if !ok {
 		return nil, newErr(http.StatusBadRequest, "step_id tidak valid")
 	}
-	if in.Answer == nil {
+	if len(in.Answer) == 0 || string(in.Answer) == "null" {
 		return nil, newErr(http.StatusBadRequest, "jawaban wajib diisi")
 	}
 
@@ -492,8 +517,29 @@ func (s *Service) Answer(userID, lessonID uint, in AnswerInput) (*AnswerResponse
 		if err := tx.Where("question_id = ?", q.ID).Order("id ASC").Find(&options).Error; err != nil {
 			return internalErr("list options", err)
 		}
-		if *in.Answer < 0 || *in.Answer >= len(options) {
-			return newErr(http.StatusBadRequest, "pilihan jawaban tidak valid")
+
+		// Tipe dragfill: jawaban berupa potongan per slot.
+		var (
+			isDrag    = q.QuestionType == models.QuestionTypeDragFill
+			choiceIdx int
+			dragKey   []string
+			dragIn    []string
+		)
+		if isDrag {
+			if err := json.Unmarshal(in.Answer, &dragIn); err != nil {
+				return newErr(http.StatusBadRequest, "jawaban harus berupa daftar potongan kode")
+			}
+			dragKey = dragFillKey(options)
+			if len(dragKey) == 0 || len(dragIn) != len(dragKey) {
+				return newErr(http.StatusBadRequest, "jumlah potongan tidak sesuai jumlah slot")
+			}
+		} else {
+			if err := json.Unmarshal(in.Answer, &choiceIdx); err != nil {
+				return newErr(http.StatusBadRequest, "pilihan jawaban tidak valid")
+			}
+			if choiceIdx < 0 || choiceIdx >= len(options) {
+				return newErr(http.StatusBadRequest, "pilihan jawaban tidak valid")
+			}
 		}
 
 		u, anchor, err := s.syncLives(tx, userID, true)
@@ -504,25 +550,35 @@ func (s *Service) Answer(userID, lessonID uint, in AnswerInput) (*AnswerResponse
 			return s.outOfLivesErr(u.Lives, anchor)
 		}
 
-		selected := options[*in.Answer]
-		correctText := ""
-		for _, o := range options {
-			if o.IsCorrect {
-				correctText = o.OptionText
-				break
+		var (
+			isCorrect   bool
+			correctText string
+			slotResults []bool
+			attempt     = models.QuizAttempt{UserID: userID, QuestionID: q.ID}
+		)
+		if isDrag {
+			isCorrect, slotResults = CheckDragFill(dragKey, dragIn)
+			correctText = strings.Join(dragKey, ", ")
+			submitted := strings.Join(dragIn, "\n")
+			attempt.SubmittedAnswer = &submitted
+		} else {
+			selected := options[choiceIdx]
+			isCorrect = selected.IsCorrect
+			for _, o := range options {
+				if o.IsCorrect {
+					correctText = o.OptionText
+					break
+				}
 			}
+			attempt.SelectedOptionID = &selected.ID
 		}
-
-		attempt := models.QuizAttempt{
-			UserID: userID, QuestionID: q.ID,
-			SelectedOptionID: &selected.ID, IsCorrect: selected.IsCorrect,
-		}
+		attempt.IsCorrect = isCorrect
 		if err := tx.Omit(clause.Associations).Create(&attempt).Error; err != nil {
 			return internalErr("save attempt", err)
 		}
 
 		lives := u.Lives
-		if !selected.IsCorrect {
+		if !isCorrect {
 			lives--
 			// Jika sebelumnya penuh, hitungan regenerasi dimulai dari sekarang.
 			newAnchor := anchor
@@ -537,10 +593,11 @@ func (s *Service) Answer(userID, lessonID uint, in AnswerInput) (*AnswerResponse
 		}
 
 		resp = &AnswerResponse{
-			Correct:       selected.IsCorrect,
+			Correct:       isCorrect,
 			CorrectAnswer: correctText,
 			Explanation:   q.Explanation,
 			Hearts:        lives,
+			SlotResults:   slotResults,
 		}
 		return nil
 	})

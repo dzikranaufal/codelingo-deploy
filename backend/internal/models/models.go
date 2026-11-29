@@ -11,6 +11,16 @@ const (
 	ProgressCompleted  = "completed"
 )
 
+// Tipe soal (kolom questions.question_type).
+const (
+	QuestionTypeMultipleChoice = "multiple_choice"
+	// QuestionTypeDragFill = melengkapi kode dengan drag-and-drop. question_text berisi
+	// kalimat soal, baris kosong, lalu kode dengan penanda {{}} untuk tiap slot.
+	// Opsi is_correct=true adalah potongan untuk slot 1, 2, 3, ... (menurut urutan id);
+	// opsi is_correct=false adalah pengecoh.
+	QuestionTypeDragFill = "dragfill"
+)
+
 // All mengembalikan seluruh model untuk AutoMigrate.
 // GORM mengurutkan pembuatan tabel berdasarkan dependensi foreign key.
 func All() []interface{} {
@@ -32,6 +42,7 @@ func All() []interface{} {
 		&QuestClaim{},
 		&UserMedia{},
 		&Follow{},
+		&EmailToken{},
 	}
 }
 
@@ -44,6 +55,10 @@ type User struct {
 	Age       int       `gorm:"not null" json:"age"`
 	Password  string    `gorm:"size:255;not null" json:"-"`
 	Role      string    `gorm:"size:20;not null;default:user;index" json:"role"`
+	// EmailVerifiedAt = kapan email diverifikasi. NULL = belum; akun belum terverifikasi
+	// tidak bisa login. Akun yang sudah ada sebelum fitur ini dianggap terverifikasi oleh
+	// database.Migrate (sekali, saat kolom ini pertama kali dibuat).
+	EmailVerifiedAt *time.Time `gorm:"index" json:"-"`
 	XP        int       `gorm:"not null;default:0;check:chk_users_xp,xp >= 0" json:"xp"`
 	Level     int       `gorm:"not null;default:1;check:chk_users_level,level >= 1" json:"level"`
 	Lives     int       `gorm:"not null;default:5;check:chk_users_lives,lives >= 0" json:"lives"`
@@ -95,6 +110,21 @@ type QuestClaim struct {
 	User User `gorm:"constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
 }
 
+
+// EmailToken = token sekali pakai untuk verifikasi email (purpose "verify") dan reset
+// password (purpose "reset"). Yang disimpan hanya hash SHA-256 token, sehingga isi tabel
+// tidak cukup untuk membuat tautan yang valid.
+type EmailToken struct {
+	ID        uint       `gorm:"primaryKey" json:"id"`
+	UserID    uint       `gorm:"not null;index:idx_email_tokens_user_purpose,priority:1" json:"user_id"`
+	Purpose   string     `gorm:"size:20;not null;index:idx_email_tokens_user_purpose,priority:2;check:chk_email_tokens_purpose,purpose IN ('verify','reset')" json:"purpose"`
+	TokenHash string     `gorm:"size:64;not null;uniqueIndex" json:"-"`
+	ExpiresAt time.Time  `gorm:"not null" json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at"`
+	CreatedAt time.Time  `json:"created_at"`
+
+	User User `gorm:"constraint:OnUpdate:CASCADE,OnDelete:CASCADE" json:"-"`
+}
 
 // UserMedia = foto profil (kind "avatar") dan banner (kind "banner") milik user.
 // Gambar disimpan di database (bytea) dan hanya diakses lewat backend, sehingga

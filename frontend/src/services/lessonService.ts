@@ -27,8 +27,8 @@ function normalizeStep(raw: any): LessonStep {
       return {
         type: "dragfill", id,
         prompt: raw.prompt,
-        template: raw.template,
-        bank: raw.bank,
+        template: raw.template ?? "",
+        bank: raw.bank ?? [],
       };
     case "playground":
       return {
@@ -39,7 +39,12 @@ function normalizeStep(raw: any): LessonStep {
         editable: Boolean(raw.editable),
       };
     case "choice":
-      return { type: "choice", id, prompt: raw.prompt, options: raw.options };
+      return {
+        type: "choice", id,
+        prompt: raw.prompt,
+        code: raw.code || undefined,
+        options: raw.options ?? [],
+      };
     case "takeaway":
       return {
         type: "takeaway", id,
@@ -79,6 +84,7 @@ export async function submitAnswer(
     correctAnswer: String(d.correct_answer ?? d.correctAnswer ?? ""),
     explanation: String(d.explanation ?? ""),
     hearts: Number(d.hearts ?? 0),
+    slotResults: Array.isArray(d.slot_results) ? d.slot_results.map(Boolean) : undefined,
   };
 }
 

@@ -2,8 +2,10 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
-import { login } from "../services/authService";
+import { login, resendVerification } from "../services/authService";
+import { apiErrorMessage } from "../services/errors";
 import "./LoginPage.css";
+import "./AuthEmail.css";
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -12,9 +14,37 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  // Muncul bila login ditolak karena email belum diverifikasi (HTTP 403, code email_not_verified).
+  const [needsVerify, setNeedsVerify] = useState(false);
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [verifyNote, setVerifyNote] = useState("");
+  const [verifyError, setVerifyError] = useState("");
+  const [resending, setResending] = useState(false);
+
+  const handleResend = async () => {
+    setVerifyNote("");
+    setVerifyError("");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifyEmail.trim())) {
+      setVerifyError("Masukkan email yang dipakai saat mendaftar.");
+      return;
+    }
+    setResending(true);
+    try {
+      const r = await resendVerification(verifyEmail.trim());
+      setVerifyNote(r.message);
+    } catch (err) {
+      setVerifyError(apiErrorMessage(err, "Gagal mengirim ulang. Coba lagi."));
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError("");
+    setNeedsVerify(false);
+    setVerifyNote("");
+    setVerifyError("");
 
     if (!identifier.trim() || !password) {
       setError("Email/username dan password wajib diisi.");
@@ -32,6 +62,10 @@ export default function LoginPage() {
           setError("Tidak dapat terhubung ke server. Coba lagi nanti.");
         } else if (err.response.status === 401) {
           setError("Email/username atau password salah.");
+        } else if (err.response.status === 403 && err.response.data?.code === "email_not_verified") {
+          setError(err.response.data?.error ?? "Email belum diverifikasi.");
+          setNeedsVerify(true);
+          setVerifyEmail(identifier.includes("@") ? identifier.trim() : "");
         } else {
           setError(err.response.data?.error ?? err.response.data?.message ?? "Terjadi kesalahan. Coba lagi.");
         }
@@ -74,10 +108,30 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-            {/* "Lupa password" belum ada endpoint backend-nya, jadi tombolnya belum ditampilkan */}
+            <button type="button" className="forgot-btn" onClick={() => navigate("/lupa-password")}>
+              FORGOT?
+            </button>
           </div>
 
           {error && <p className="login-error" role="alert">{error}</p>}
+
+          {needsVerify && (
+            <div className="auth-panel">
+              <input
+                className="login-input"
+                type="email"
+                placeholder="Email akun kamu"
+                autoComplete="email"
+                value={verifyEmail}
+                onChange={(e) => setVerifyEmail(e.target.value)}
+              />
+              {verifyNote && <p className="auth-note auth-note--ok" role="status">{verifyNote}</p>}
+              {verifyError && <p className="login-error" role="alert">{verifyError}</p>}
+              <button type="button" className="btn btn-outline" disabled={resending} onClick={handleResend}>
+                {resending ? "MENGIRIM..." : "KIRIM ULANG EMAIL VERIFIKASI"}
+              </button>
+            </div>
+          )}
 
           <button type="submit" className="btn btn-primary" disabled={loading}>
             {loading ? "LOADING..." : "LOG IN"}

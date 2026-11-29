@@ -34,6 +34,7 @@ function LessonSession({ lesson, onRetry }: { lesson: Lesson; onRetry: () => voi
   const [checkError, setCheckError] = useState("");
   const [correctText, setCorrectText] = useState("");
   const [explanation, setExplanation] = useState("");
+  const [slotResults, setSlotResults] = useState<boolean[] | null>(null);
   const [choiceMark, setChoiceMark] = useState<{ right: number | null; wrong: number | null }>({
     right: null,
     wrong: null,
@@ -82,6 +83,7 @@ function LessonSession({ lesson, onRetry }: { lesson: Lesson; onRetry: () => voi
       setHearts(res.hearts);
       setCorrectText(res.correctAnswer);
       setExplanation(res.explanation);
+      setSlotResults(res.slotResults ?? null);
       if (current.step.type === "choice" && typeof answer === "number") {
         setChoiceMark({ right: res.correct ? answer : null, wrong: res.correct ? null : answer });
       }
@@ -116,6 +118,7 @@ function LessonSession({ lesson, onRetry }: { lesson: Lesson; onRetry: () => voi
     setExplanation("");
     setCheckError("");
     setChoiceMark({ right: null, wrong: null });
+    setSlotResults(null);
   };
 
   if (outOfHearts) {
@@ -182,6 +185,7 @@ function LessonSession({ lesson, onRetry }: { lesson: Lesson; onRetry: () => voi
             onReady={handleReady}
             correctIndex={choiceMark.right}
             wrongIndex={choiceMark.wrong}
+            slotResults={slotResults}
           />
         </div>
       </main>

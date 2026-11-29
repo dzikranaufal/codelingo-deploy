@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import type { DragEvent } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import CodeBlock, { CodeBox } from "./CodeBlock";
 import type {
   AnswerValue,
   ChoiceStep,
@@ -34,7 +36,7 @@ function InfoView({ step }: { step: InfoStep }) {
         </ul>
       )}
       {step.footer && <p className="ls-text">{step.footer}</p>}
-      {step.code && <div className="ls-code">{step.code}</div>}
+      {step.code && <CodeBlock code={step.code} />}
     </div>
   );
 }
@@ -55,62 +57,164 @@ function TakeawayView({ step }: { step: TakeawayStep }) {
 }
 
 /* ---------- Drag & drop melengkapi kode ---------- */
-function DragFillView({ step, locked, onReady }: Props<DragFillStep>) {
-  const slotCount = step.template.split("{{}}").length - 1;
+// Dibangun di atas Pointer Events agar sama di desktop (mouse) dan mobile (sentuh);
+// HTML5 drag-and-drop tidak bekerja di layar sentuh. Selain menarik, potongan bisa
+// diketuk: potongan di bank mengisi slot kosong pertama, potongan di slot kembali ke bank.
+const DRAG_THRESHOLD = 6; // px sebelum gerakan dianggap tarikan, bukan ketukan
+
+interface DragState {
+  chip: number;
+  from: number | null; // slot asal; null = dari bank
+  x: number;
+  y: number;
+}
+
+function DragFillView({
+  step,
+  locked,
+  onReady,
+  slotResults,
+}: Props<DragFillStep> & { slotResults: boolean[] | null }) {
+  const parts = step.template.split("{{}}");
+  const slotCount = parts.length - 1;
+
   const [placed, setPlaced] = useState<(number | null)[]>(() =>
     Array.from({ length: slotCount }, () => null)
   );
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [hover, setHover] = useState<number | "bank" | null>(null);
+  const lockedRef = useRef(locked);
+  useEffect(() => {
+    lockedRef.current = locked;
+  }, [locked]);
 
   useEffect(() => {
     if (placed.some((p) => p === null)) onReady(null);
     else onReady(placed.map((p) => step.bank[p as number]));
   }, [placed, step, onReady]);
 
-  const place = (chip: number, blank?: number) => {
-    if (locked) return;
+  // ---- aksi pada state ----
+  const placeFirstEmpty = (chip: number) =>
     setPlaced((prev) => {
       if (prev.includes(chip)) return prev;
-      const target = blank ?? prev.indexOf(null);
+      const target = prev.indexOf(null);
       if (target < 0) return prev;
       const next = [...prev];
       next[target] = chip;
       return next;
     });
+
+  // Memindahkan potongan ke slot tertentu. Slot terisi + potongan dari slot lain = tukar;
+  // slot terisi + potongan dari bank = ganti (potongan lama kembali ke bank).
+  const moveToSlot = (chip: number, slot: number) =>
+    setPlaced((prev) => {
+      const cur = prev.indexOf(chip);
+      if (cur === slot) return prev;
+      const next = [...prev];
+      const occupant = next[slot];
+      if (cur >= 0) next[cur] = occupant;
+      next[slot] = chip;
+      return next;
+    });
+
+  const returnToBank = (chip: number) =>
+    setPlaced((prev) => prev.map((p) => (p === chip ? null : p)));
+
+  const dropTargetAt = (x: number, y: number): number | "bank" | null => {
+    const el = document.elementFromPoint(x, y);
+    const slotEl = el?.closest<HTMLElement>("[data-slot]");
+    if (slotEl) return Number(slotEl.dataset.slot);
+    if (el?.closest("[data-bank]")) return "bank";
+    return null;
   };
 
-  const remove = (blank: number) => {
-    if (locked) return;
-    setPlaced((prev) => prev.map((p, i) => (i === blank ? null : p)));
+  const startPointer = (e: ReactPointerEvent, chip: number, from: number | null) => {
+    if (lockedRef.current) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+
+    const onMove = (ev: PointerEvent) => {
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
+      moved = true;
+      setDrag({ chip, from, x: ev.clientX, y: ev.clientY });
+      setHover(dropTargetAt(ev.clientX, ev.clientY));
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      setDrag(null);
+      setHover(null);
+    };
+    const onUp = (ev: PointerEvent) => {
+      cleanup();
+      if (!moved) {
+        // ketukan
+        if (from === null) placeFirstEmpty(chip);
+        else returnToBank(chip);
+        return;
+      }
+      const target = dropTargetAt(ev.clientX, ev.clientY);
+      if (typeof target === "number") moveToSlot(chip, target);
+      else if (target === "bank" || from !== null) returnToBank(chip); // dilepas di bank/di luar slot
+    };
+    const onCancel = () => cleanup();
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
-  const handleDrop = (e: DragEvent, blank: number) => {
-    e.preventDefault();
-    const chip = Number(e.dataTransfer.getData("text/plain"));
-    if (!Number.isNaN(chip)) place(chip, blank);
+  // Klik dari keyboard (Enter/Spasi) punya detail === 0; klik mouse/sentuh sudah ditangani pointer.
+  const keyboardTap = (e: ReactMouseEvent, chip: number, from: number | null) => {
+    if (e.detail !== 0 || lockedRef.current) return;
+    if (from === null) placeFirstEmpty(chip);
+    else returnToBank(chip);
   };
 
-  const parts = step.template.split("{{}}");
+  const slotClass = (i: number) => {
+    let cls = "ls-blank";
+    if (placed[i] !== null) cls += " ls-blank--filled";
+    if (hover === i) cls += " ls-blank--hover";
+    if (slotResults) cls += slotResults[i] ? " ls-blank--correct" : " ls-blank--wrong";
+    return cls;
+  };
+
+  const chipClass = (i: number, base: string) => {
+    let cls = base;
+    if (drag?.chip === i) cls += " ls-chip--lifting";
+    return cls;
+  };
+
+  // Teks untuk tombol Copy: slot kosong ditulis ___
+  const copyText = parts
+    .map((text, i) => text + (i < slotCount ? (placed[i] !== null ? step.bank[placed[i] as number] : "___") : ""))
+    .join("");
 
   return (
     <div>
       <h1 className="ls-title">{step.prompt}</h1>
+      <p className="ls-hint">Tarik potongan kode ke slot, atau ketuk untuk mengisi.</p>
 
-      <div className="ls-code">
+      <CodeBox copyText={copyText}>
         {parts.map((text, i) => (
           <span key={i}>
             {text}
-            {i < parts.length - 1 && (
-              <span
-                className={`ls-blank ${placed[i] !== null ? "ls-blank--filled" : ""}`}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => handleDrop(e, i)}
-              >
+            {i < slotCount && (
+              <span className={slotClass(i)} data-slot={i} role="group" aria-label={`Slot ${i + 1}`}>
                 {placed[i] !== null && (
                   <button
                     type="button"
-                    className="ls-chip ls-chip--in"
+                    className={chipClass(
+                      placed[i] as number,
+                      `ls-chip ls-chip--in${slotResults ? (slotResults[i] ? " ls-chip--correct" : " ls-chip--wrong") : ""}`
+                    )}
                     disabled={locked}
-                    onClick={() => remove(i)}
+                    onPointerDown={(e) => startPointer(e, placed[i] as number, i)}
+                    onClick={(e) => keyboardTap(e, placed[i] as number, i)}
                   >
                     {step.bank[placed[i] as number]}
                   </button>
@@ -119,28 +223,34 @@ function DragFillView({ step, locked, onReady }: Props<DragFillStep>) {
             )}
           </span>
         ))}
-      </div>
+      </CodeBox>
 
-      <div className="ls-bank">
+      <div className={`ls-bank${hover === "bank" ? " ls-bank--hover" : ""}`} data-bank>
         {step.bank.map((label, idx) =>
           placed.includes(idx) ? (
-            <span key={idx} className="ls-chip ls-chip--ghost">{label}</span>
+            <span key={idx} className="ls-chip ls-chip--ghost" aria-hidden="true">{label}</span>
           ) : (
-            <span
+            <button
               key={idx}
-              role="button"
-              tabIndex={0}
-              className="ls-chip"
-              draggable={!locked}
-              onDragStart={(e) => e.dataTransfer.setData("text/plain", String(idx))}
-              onClick={() => place(idx)}
-              onKeyDown={(e) => e.key === "Enter" && place(idx)}
+              type="button"
+              className={chipClass(idx, "ls-chip")}
+              disabled={locked}
+              onPointerDown={(e) => startPointer(e, idx, null)}
+              onClick={(e) => keyboardTap(e, idx, null)}
             >
               {label}
-            </span>
+            </button>
           )
         )}
       </div>
+
+      {drag &&
+        createPortal(
+          <div className="ls-chip ls-chip--drag" style={{ left: drag.x, top: drag.y }}>
+            {step.bank[drag.chip]}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -261,6 +371,7 @@ function ChoiceView({
   return (
     <div>
       <h1 className="ls-title">{step.prompt}</h1>
+      {step.code && <CodeBlock code={step.code} />}
       {step.options.map((opt, i) => {
         let cls = "ls-option";
         if (selected === i) cls += " ls-option--selected";
@@ -289,14 +400,19 @@ export function StepView({
   onReady,
   correctIndex = null,
   wrongIndex = null,
-}: Props<LessonStep> & { correctIndex?: number | null; wrongIndex?: number | null }) {
+  slotResults = null,
+}: Props<LessonStep> & {
+  correctIndex?: number | null;
+  wrongIndex?: number | null;
+  slotResults?: boolean[] | null;
+}) {
   switch (step.type) {
     case "info":
       return <InfoView step={step} />;
     case "takeaway":
       return <TakeawayView step={step} />;
     case "dragfill":
-      return <DragFillView step={step} locked={locked} onReady={onReady} />;
+      return <DragFillView step={step} locked={locked} onReady={onReady} slotResults={slotResults} />;
     case "playground":
       return <PlaygroundView step={step} locked={locked} onReady={onReady} />;
     case "choice":

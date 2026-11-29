@@ -84,3 +84,18 @@ func TestApplyTimezone(t *testing.T) {
 		t.Fatal("zona tidak valid seharusnya error")
 	}
 }
+
+func TestFirstOrigin(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", "http://localhost:5173"},
+		{"  ", "http://localhost:5173"},
+		{"https://app.example.com/", "https://app.example.com"},
+		{"https://a.example.com, https://b.example.com", "https://a.example.com"},
+		{" , https://b.example.com", "https://b.example.com"},
+	}
+	for _, c := range cases {
+		if got := FirstOrigin(c.in, "http://localhost:5173"); got != c.want {
+			t.Errorf("FirstOrigin(%q) = %q, mau %q", c.in, got, c.want)
+		}
+	}
+}

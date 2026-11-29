@@ -29,6 +29,7 @@ export interface ChoiceStep {
   type: "choice";
   id: string;
   prompt: string;
+  code?: string; // blok kode terpisah dari kalimat soal
   options: string[];
 }
 
@@ -63,6 +64,7 @@ export interface AnswerResult {
   correctAnswer: string;
   explanation: string;
   hearts: number;
+  slotResults?: boolean[]; // dragfill: benar/salah tiap slot
 }
 
 export interface CompleteResult {

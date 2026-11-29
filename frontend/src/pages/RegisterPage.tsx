@@ -1,10 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
-import { register } from "../services/authService";
+import { register, resendVerification } from "../services/authService";
+import { apiErrorMessage } from "../services/errors";
+import type { RegisterResponse } from "../types/auth";
 import "./LoginPage.css"; // dipakai ulang untuk gaya tombol, input, dll
 import "./RegisterPage.css";
+import "./AuthEmail.css";
+
+const RESEND_COOLDOWN = 60; // detik, sama dengan jeda di backend
 
 const MIN_AGE = 5;
 const MAX_AGE = 120;
@@ -20,6 +25,31 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Setelah mendaftar: akun harus diverifikasi lewat email sebelum bisa login.
+  const [registered, setRegistered] = useState<RegisterResponse | null>(null);
+  const [resendNote, setResendNote] = useState("");
+  const [resendError, setResendError] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = window.setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => window.clearTimeout(t);
+  }, [cooldown]);
+
+  const handleResend = async () => {
+    if (!registered || cooldown > 0) return;
+    setResendNote("");
+    setResendError("");
+    try {
+      const r = await resendVerification(registered.email);
+      setResendNote(r.message);
+      setCooldown(RESEND_COOLDOWN);
+    } catch (err) {
+      setResendError(apiErrorMessage(err, "Gagal mengirim ulang. Coba lagi."));
+    }
+  };
 
   // ---------- Langkah 1: umur ----------
   const handleAgeSubmit = (e: FormEvent) => {
@@ -64,8 +94,8 @@ export default function RegisterPage() {
         email: email.trim(),
         password,
       });
-      localStorage.setItem("token", data.token);
-      navigate("/profile", { replace: true });
+      setRegistered(data);
+      setCooldown(RESEND_COOLDOWN);
     } catch (err) {
       if (axios.isAxiosError(err)) {
         if (!err.response) {
@@ -82,6 +112,28 @@ export default function RegisterPage() {
       setLoading(false);
     }
   };
+
+  if (registered) {
+    return (
+      <div className="login-page">
+        <main className="login-container">
+          <h1 className="login-title">Cek email kamu</h1>
+          <p className={`auth-note ${registered.email_sent ? "auth-note--ok" : "auth-note--error"}`} role="status">
+            {registered.message}
+          </p>
+          <p className="auth-note">Tautan berlaku 24 jam. Cek juga folder spam.</p>
+          {resendNote && <p className="auth-note auth-note--ok" role="status">{resendNote}</p>}
+          {resendError && <p className="login-error" role="alert">{resendError}</p>}
+          <button className="btn btn-primary" onClick={() => navigate("/login", { replace: true })}>
+            KE HALAMAN LOGIN
+          </button>
+          <button type="button" className="auth-link" disabled={cooldown > 0} onClick={handleResend}>
+            {cooldown > 0 ? `Kirim ulang email (${cooldown}d)` : "Kirim ulang email verifikasi"}
+          </button>
+        </main>
+      </div>
+    );
+  }
 
   const handleBack = () => {
     setError("");

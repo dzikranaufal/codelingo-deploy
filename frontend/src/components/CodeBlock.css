@@ -1,0 +1,61 @@
+/* Kotak kode (soal berkode dan drag-and-drop) */
+.code-box {
+  margin: 16px 0;
+  border-radius: 12px;
+  background: #161b1d;
+  color: #f1f5f9;
+  overflow: hidden;
+}
+.code-box__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 16px;
+  background: #1f2629;
+  border-bottom: 1px solid #2b3339;
+}
+.code-box__lang {
+  font-family: "Fira Code", Consolas, "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #8fa0aa;
+  text-transform: uppercase;
+}
+.code-box__copy {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid #3a454c;
+  border-radius: 8px;
+  background: transparent;
+  color: #cbd5dc;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.code-box__copy:hover {
+  background: #2b3339;
+  color: #fff;
+}
+.code-box__pre {
+  margin: 0;
+  padding: 16px 20px;
+  overflow-x: auto;
+  font-family: "Fira Code", Consolas, "SF Mono", Menlo, "Courier New", monospace;
+  font-size: 16px;
+  line-height: 1.7;
+  tab-size: 4;
+  white-space: pre; /* indentasi dan baris baru dipertahankan */
+  -webkit-overflow-scrolling: touch;
+}
+.code-box__pre code {
+  font: inherit;
+}
+
+@media (max-width: 600px) {
+  .code-box__pre {
+    padding: 12px 14px;
+    font-size: 14px;
+  }
+}

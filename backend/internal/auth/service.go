@@ -2,10 +2,12 @@ package auth
 
 import (
 	"errors"
+	"log"
 	"strings"
 	"time"
 	"unicode"
 
+	"codelingo/backend/internal/mailer"
 	"codelingo/backend/internal/models"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -23,6 +25,20 @@ var (
 type Service struct {
 	DB        *gorm.DB
 	JWTSecret []byte
+
+	// Email. Mailer nil = pengiriman email gagal (ErrNotConfigured).
+	Mailer      mailer.Sender
+	FrontendURL string           // basis tautan di email
+	Now         func() time.Time // diganti saat testing; nil = time.Now
+}
+
+// RegisterResponse: pendaftaran tidak langsung login. Akun baru harus memverifikasi
+// email dulu. EmailSent=false berarti pengiriman gagal; pengguna bisa meminta kirim ulang.
+type RegisterResponse struct {
+	Message              string `json:"message"`
+	Email                string `json:"email"`
+	VerificationRequired bool   `json:"verification_required"`
+	EmailSent            bool   `json:"email_sent"`
 }
 
 type RegisterInput struct {
@@ -48,7 +64,7 @@ type AuthResponse struct {
 	User  AuthUser `json:"user"`
 }
 
-func (s *Service) Register(input RegisterInput) (*AuthResponse, error) {
+func (s *Service) Register(input RegisterInput) (*RegisterResponse, error) {
 	username := strings.ToLower(strings.TrimSpace(input.Username))
 	email := strings.ToLower(strings.TrimSpace(input.Email))
 
@@ -94,7 +110,20 @@ func (s *Service) Register(input RegisterInput) (*AuthResponse, error) {
 		return nil, ErrAccountExists
 	}
 
-	return s.issueToken(user)
+	sent := true
+	if err := s.sendVerificationEmail(user); err != nil {
+		// Akun sudah dibuat; kegagalan email tidak membatalkan pendaftaran.
+		log.Printf("auth: email verifikasi untuk user %d gagal dikirim: %v", user.ID, err)
+		sent = false
+	}
+
+	msg := "Akun dibuat. Kami mengirim email verifikasi ke " + user.Email + ". Buka tautannya untuk mengaktifkan akun."
+	if !sent {
+		msg = "Akun dibuat, tetapi email verifikasi belum terkirim. Gunakan tombol kirim ulang."
+	}
+	return &RegisterResponse{
+		Message: msg, Email: user.Email, VerificationRequired: true, EmailSent: sent,
+	}, nil
 }
 
 func (s *Service) Login(input LoginInput) (*AuthResponse, error) {
@@ -122,6 +151,12 @@ func (s *Service) Login(input LoginInput) (*AuthResponse, error) {
 	// Jawabannya sengaja sama dengan password salah agar tidak membocorkan role.
 	if user.Role == models.RoleAdmin {
 		return nil, ErrInvalidCreds
+	}
+
+	// Akun belum terverifikasi tidak boleh login. Dicek SETELAH password benar,
+	// sehingga status verifikasi tidak bisa diintip oleh orang yang bukan pemilik akun.
+	if user.EmailVerifiedAt == nil {
+		return nil, ErrEmailNotVerified
 	}
 
 	return s.issueToken(user)

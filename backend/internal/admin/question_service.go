@@ -7,16 +7,20 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"codelingo/backend/internal/content"
 	"codelingo/backend/internal/models"
 
 	"gorm.io/gorm"
 )
 
 const (
-	questionTypeMC  = "multiple_choice"
-	defaultXPReward = 10
-	minOptions      = 2
-	maxOptions      = 6
+	questionTypeMC       = models.QuestionTypeMultipleChoice
+	questionTypeDragFill = models.QuestionTypeDragFill
+	defaultXPReward      = 10
+	minOptions           = 2
+	maxOptions           = 6
+	maxDragOptions       = 8 // potongan benar + pengecoh
+	maxDragSlots         = 6
 )
 
 // ---------- tipe data ----------
@@ -71,9 +75,49 @@ func validateXP(n int) error {
 // validateOptions: 2 sampai 6 opsi, teks tidak boleh kosong atau kembar,
 // dan harus ada TEPAT satu jawaban benar.
 func validateOptions(in []OptionInput) ([]OptionInput, error) {
-	if len(in) < minOptions || len(in) > maxOptions {
-		return nil, newErr(http.StatusBadRequest,
-			fmt.Sprintf("jumlah opsi harus %d sampai %d", minOptions, maxOptions))
+	cleaned, correct, err := cleanOptions(in, maxOptions)
+	if err != nil {
+		return nil, err
+	}
+	if correct != 1 {
+		return nil, newErr(http.StatusBadRequest, "harus ada tepat satu jawaban benar")
+	}
+	return cleaned, nil
+}
+
+// validateDragFill: soal drag-and-drop harus punya kode dengan slot {{}} dan
+// jumlah potongan benar sama dengan jumlah slot (sisanya pengecoh).
+func validateDragFill(text string, options []OptionInput) error {
+	prompt, code := content.SplitCode(text)
+	slots := content.CountSlots(code)
+	if prompt == "" || slots < 1 {
+		return newErr(http.StatusBadRequest,
+			"soal drag-and-drop: tulis kalimat soal, baris kosong, lalu kode dengan penanda {{}} untuk tiap slot")
+	}
+	if slots > maxDragSlots {
+		return newErr(http.StatusBadRequest, fmt.Sprintf("maksimal %d slot per soal", maxDragSlots))
+	}
+	correct := 0
+	for _, o := range options {
+		if o.IsCorrect {
+			correct++
+		}
+	}
+	if correct != slots {
+		return newErr(http.StatusBadRequest,
+			fmt.Sprintf("soal punya %d slot sehingga harus ada %d potongan benar (urutan = urutan slot)", slots, slots))
+	}
+	if len(options) <= slots {
+		return newErr(http.StatusBadRequest, "tambahkan minimal satu potongan pengecoh")
+	}
+	return nil
+}
+
+// cleanOptions merapikan opsi dan menghitung jumlah yang benar.
+func cleanOptions(in []OptionInput, max int) ([]OptionInput, int, error) {
+	if len(in) < minOptions || len(in) > max {
+		return nil, 0, newErr(http.StatusBadRequest,
+			fmt.Sprintf("jumlah opsi harus %d sampai %d", minOptions, max))
 	}
 
 	cleaned := make([]OptionInput, 0, len(in))
@@ -82,11 +126,11 @@ func validateOptions(in []OptionInput) ([]OptionInput, error) {
 	for _, o := range in {
 		text := strings.TrimSpace(o.Text)
 		if n := utf8.RuneCountInString(text); n < 1 || n > 300 {
-			return nil, newErr(http.StatusBadRequest, "teks opsi wajib diisi, maksimal 300 karakter")
+			return nil, 0, newErr(http.StatusBadRequest, "teks opsi wajib diisi, maksimal 300 karakter")
 		}
 		key := strings.ToLower(text)
 		if seen[key] {
-			return nil, newErr(http.StatusBadRequest, "teks opsi tidak boleh sama")
+			return nil, 0, newErr(http.StatusBadRequest, "teks opsi tidak boleh sama")
 		}
 		seen[key] = true
 		if o.IsCorrect {
@@ -94,10 +138,7 @@ func validateOptions(in []OptionInput) ([]OptionInput, error) {
 		}
 		cleaned = append(cleaned, OptionInput{Text: text, IsCorrect: o.IsCorrect})
 	}
-	if correct != 1 {
-		return nil, newErr(http.StatusBadRequest, "harus ada tepat satu jawaban benar")
-	}
-	return cleaned, nil
+	return cleaned, correct, nil
 }
 
 // ---------- helper ----------
@@ -189,10 +230,22 @@ func (s *Service) CreateQuestion(lessonID uint, in CreateQuestionInput) (*AdminQ
 		}
 		xp = *in.XPReward
 	}
-	if in.Type != "" && in.Type != questionTypeMC {
-		return nil, newErr(http.StatusBadRequest, "tipe soal belum didukung; gunakan multiple_choice")
+	qType := in.Type
+	if qType == "" {
+		qType = questionTypeMC
 	}
-	options, err := validateOptions(in.Options)
+	var options []OptionInput
+	switch qType {
+	case questionTypeMC:
+		options, err = validateOptions(in.Options)
+	case questionTypeDragFill:
+		options, _, err = cleanOptions(in.Options, maxDragOptions)
+		if err == nil {
+			err = validateDragFill(text, options)
+		}
+	default:
+		return nil, newErr(http.StatusBadRequest, "tipe soal tidak dikenal; gunakan multiple_choice atau dragfill")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +263,7 @@ func (s *Service) CreateQuestion(lessonID uint, in CreateQuestionInput) (*AdminQ
 		q := models.Question{
 			LessonID:     lessonID,
 			QuestionText: text,
-			QuestionType: questionTypeMC,
+			QuestionType: qType,
 			XPReward:     xp,
 			Explanation:  explanation,
 		}
@@ -259,10 +312,12 @@ func (s *Service) UpdateQuestion(questionID uint, in UpdateQuestionInput) (*Admi
 		updates["explanation"] = e
 	}
 
+	// Opsi dirapikan di sini; aturan jumlah jawaban benar bergantung pada tipe soal
+	// sehingga diperiksa di dalam transaksi setelah soal dimuat.
 	var options []OptionInput
 	if in.Options != nil {
 		var err error
-		options, err = validateOptions(*in.Options)
+		options, _, err = cleanOptions(*in.Options, maxDragOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -273,6 +328,33 @@ func (s *Service) UpdateQuestion(questionID uint, in UpdateQuestionInput) (*Admi
 		q, err := s.questionInAvailablePath(tx, questionID)
 		if err != nil {
 			return err
+		}
+
+		// Validasi sesuai tipe soal terhadap teks dan opsi yang akan berlaku.
+		effText := q.QuestionText
+		if t, ok := updates["question_text"].(string); ok {
+			effText = t
+		}
+		if options != nil || q.QuestionType == questionTypeDragFill {
+			effOptions := options
+			if effOptions == nil {
+				var cur []models.AnswerOption
+				if err := tx.Where("question_id = ?", q.ID).Order("id ASC").Find(&cur).Error; err != nil {
+					return internalErr("load options", err)
+				}
+				for _, o := range cur {
+					effOptions = append(effOptions, OptionInput{Text: o.OptionText, IsCorrect: o.IsCorrect})
+				}
+			}
+			if q.QuestionType == questionTypeDragFill {
+				if err := validateDragFill(effText, effOptions); err != nil {
+					return err
+				}
+			} else if options != nil {
+				if _, err := validateOptions(effOptions); err != nil {
+					return err
+				}
+			}
 		}
 
 		if options != nil {
