@@ -50,14 +50,7 @@
   -webkit-overflow-scrolling: touch;
 }
 .code-box__pre code {
-  display: block;
-  padding: 0;
-  background: none;
-  border-radius: 0;
-  color: inherit;
   font: inherit;
-  line-height: inherit;
-  white-space: pre;
 }
 
 @media (max-width: 600px) {
